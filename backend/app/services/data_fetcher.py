@@ -25,7 +25,11 @@ class WikipediaFetcher:
 
     async def fetch(self, topic: str, context: str) -> list[DataItem]:
         search_query = f"{topic} {context}".strip()
-        async with httpx.AsyncClient(timeout=15.0) as client:
+        headers = {
+            "User-Agent": "ai-fullstack-app/0.1.0 "
+            "(https://github.com/andreyxdd/ai-fullstack-app)"
+        }
+        async with httpx.AsyncClient(timeout=15.0, headers=headers) as client:
             search_resp = await client.get(
                 self.SEARCH_URL,
                 params={

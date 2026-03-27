@@ -78,15 +78,21 @@ async def run_pipeline_stream(
         "evaluate_quality": "Evaluating draft quality...",
     }
 
+    # Track state as we stream so we don't need to re-run the graph
+    latest_state = dict(initial_state)
+
     async for event in app.astream(initial_state, stream_mode="updates"):
         for node_name, node_output in event.items():
+            # Merge node output into tracked state
+            latest_state.update(node_output)
+
             # Send status event
             status_event = StreamEvent(
                 event_type="status",
                 node=node_name,
                 message=node_messages.get(node_name, f"Processing {node_name}..."),
             )
-            yield f"event: status\ndata: {status_event.model_dump_json()}\n\n"
+            yield (f"event: status\ndata: {status_event.model_dump_json()}\n\n")
 
             # Send evaluation event if we just evaluated
             if node_name == "evaluate_quality" and "current_drafts" in node_output:
@@ -99,7 +105,7 @@ async def run_pipeline_stream(
                         message=(
                             "Draft passed quality check!"
                             if eval_data.passed
-                            else f"Draft rejected: {eval_data.reasoning}"
+                            else (f"Draft rejected: {eval_data.reasoning}")
                         ),
                         data={
                             "accuracy_score": eval_data.accuracy_score,
@@ -109,20 +115,20 @@ async def run_pipeline_stream(
                             "reasoning": eval_data.reasoning,
                         },
                     )
-                    yield f"event: evaluation\ndata: {eval_event.model_dump_json()}\n\n"
+                    yield (
+                        f"event: evaluation\ndata: {eval_event.model_dump_json()}\n\n"
+                    )
 
-    # Get final state
-    final_state = await app.ainvoke(initial_state)
-    passed_drafts = [
-        d for d in final_state["current_drafts"] if d.evaluation and d.evaluation.passed
-    ]
+    # Build result from tracked state (no second graph run)
+    all_drafts = latest_state.get("current_drafts", [])
+    passed_drafts = [d for d in all_drafts if d.evaluation and d.evaluation.passed]
     if not passed_drafts:
-        passed_drafts = final_state["current_drafts"][-1:]
+        passed_drafts = all_drafts[-1:] if all_drafts else []
 
     result = GenerationResult(
         drafts=passed_drafts,
-        iterations=final_state["iteration"],
-        sources_used=len(final_state["fetched_data"]),
+        iterations=latest_state.get("iteration", 0),
+        sources_used=len(latest_state.get("fetched_data", [])),
     )
     result_event = StreamEvent(
         event_type="result",
@@ -130,4 +136,4 @@ async def run_pipeline_stream(
         message="Generation complete!",
         data=json.loads(result.model_dump_json()),
     )
-    yield f"event: result\ndata: {result_event.model_dump_json()}\n\n"
+    yield (f"event: result\ndata: {result_event.model_dump_json()}\n\n")
