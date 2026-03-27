@@ -3,6 +3,7 @@ from collections.abc import AsyncGenerator
 from functools import partial
 
 from langgraph.graph import END, StateGraph
+from sse_starlette.sse import ServerSentEvent
 
 from app.config import settings
 from app.models import GenerationRequest, GenerationResult, StreamEvent
@@ -51,10 +52,18 @@ def build_graph(fetcher: DataFetcher | None = None) -> StateGraph:
     return graph
 
 
+def _sse(event_type: str, stream_event: StreamEvent) -> ServerSentEvent:
+    """Create a properly formatted ServerSentEvent."""
+    return ServerSentEvent(
+        data=stream_event.model_dump_json(),
+        event=event_type,
+    )
+
+
 async def run_pipeline_stream(
     request: GenerationRequest,
     fetcher: DataFetcher | None = None,
-) -> AsyncGenerator[str, None]:
+) -> AsyncGenerator[ServerSentEvent, None]:
     """Run the pipeline and yield SSE events."""
     graph = build_graph(fetcher)
     app = graph.compile()
@@ -92,7 +101,7 @@ async def run_pipeline_stream(
                 node=node_name,
                 message=node_messages.get(node_name, f"Processing {node_name}..."),
             )
-            yield (f"event: status\ndata: {status_event.model_dump_json()}\n\n")
+            yield _sse("status", status_event)
 
             # Send evaluation event if we just evaluated
             if node_name == "evaluate_quality" and "current_drafts" in node_output:
@@ -115,9 +124,7 @@ async def run_pipeline_stream(
                             "reasoning": eval_data.reasoning,
                         },
                     )
-                    yield (
-                        f"event: evaluation\ndata: {eval_event.model_dump_json()}\n\n"
-                    )
+                    yield _sse("evaluation", eval_event)
 
     # Build result from tracked state (no second graph run)
     all_drafts = latest_state.get("current_drafts", [])
@@ -136,4 +143,4 @@ async def run_pipeline_stream(
         message="Generation complete!",
         data=json.loads(result.model_dump_json()),
     )
-    yield (f"event: result\ndata: {result_event.model_dump_json()}\n\n")
+    yield _sse("result", result_event)
